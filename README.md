@@ -133,6 +133,21 @@ hermes plugins doctor progress-tracker
 | `tests/` | Unit tests for the store and hooks. |
 | `assets/states/` | Animated state previews. |
 
+## Settings (desktop pane → Settings tab)
+
+All cleanup options are **off by default** — the pane keeps its manual-only ✕ behaviour until you enable them.
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `Delete task on completion.` | off | Completed tasks older than the delay are deleted automatically. |
+| Delete after (minutes) | 5 | Delay before a completed task is removed. Clamped to 1–1440 minutes. |
+| Delete all tasks on boot. | off | Every task is cleared when the gateway/plugin boots. |
+| Colours | defaults below | Nine theme colours, applied live after Save. |
+
+Colour keys: `working`, `done`, `failed`, `waiting`, `remainder`, `surface`, `surface2`, `stroke`, `ink`.
+Settings persist in plugin state, not `config.yaml`, so changes take effect without a gateway restart.
+Completed-task sweep runs on every dashboard snapshot poll. Boot clear runs once per plugin `register()`.
+
 ## Known limits
 
 - Only the main conversation is tracked. Sub-agent task calls do not feed the parent bar.

@@ -885,7 +885,91 @@ class TestConfigSchema(_StoreCase):
         self.assertEqual(store._config["enabled_findings"], ["failed"])
 
 
+class TestSettings(_StoreCase):
+    def test_defaults(self) -> None:
+        s = store.normalize_settings({})
+        self.assertFalse(s["deleteOnComplete"])
+        self.assertEqual(s["deleteAfterMinutes"], 5)
+        self.assertFalse(s["clearOnBoot"])
+        self.assertEqual(s["colours"]["done"], "#7cc68a")
+
+    def test_normalize_validates(self) -> None:
+        s = store.normalize_settings({
+            "deleteOnComplete": "yes",
+            "deleteAfterMinutes": 99999,
+            "clearOnBoot": 1,
+            "colours": {"done": "nothex", "failed": "#abc123"},
+        })
+        self.assertTrue(s["deleteOnComplete"])
+        self.assertEqual(s["deleteAfterMinutes"], 1440)
+        self.assertTrue(s["clearOnBoot"])
+        self.assertEqual(s["colours"]["done"], "#7cc68a")
+        self.assertEqual(s["colours"]["failed"], "#abc123")
+
+    def test_sweep_deletes_only_expired_completed_tasks(self) -> None:
+        doc = self._doc()
+        track = store.new_track("Sweep", ["Old", "Recent", "Live"])
+        doc["tracks"] = [track]
+        now = store._now_ms()
+        track["tasks"][0].update(state="completed", closedAt=now - 10 * 60_000)
+        track["tasks"][1].update(state="completed", closedAt=now - 60_000)
+        doc["settings"] = {"deleteOnComplete": True, "deleteAfterMinutes": 5}
+        changed = store.sweep_completed_tasks(doc, now_ms=now)
+        self.assertTrue(changed)
+        self.assertEqual([t["label"] for t in track["tasks"]], ["Recent", "Live"])
+        self.assertFalse(store.sweep_completed_tasks(doc, now_ms=now))
+
+    def test_sweep_dismisses_empty_track(self) -> None:
+        doc = self._doc()
+        track = store.new_track("All done", ["Only"])
+        doc["tracks"] = [track]
+        track["tasks"][0].update(state="completed", closedAt=store._now_ms() - 600_000)
+        doc["settings"] = {"deleteOnComplete": True, "deleteAfterMinutes": 5}
+        store.sweep_completed_tasks(doc)
+        self.assertEqual(track["tasks"], [])
+        self.assertTrue(track["isDismissed"])
+        self.assertIsNone(track["activeTaskId"])
+
+    def test_clear_all_tasks(self) -> None:
+        doc = self._doc()
+        doc["tracks"] = [store.new_track("A", ["x", "y"]), store.new_track("B", ["z"])]
+        self.assertTrue(store.clear_all_tasks(doc))
+        self.assertTrue(all(t["tasks"] == [] for t in doc["tracks"]))
+        self.assertFalse(store.clear_all_tasks(doc))
+
+    def test_snapshot_includes_settings(self) -> None:
+        doc = self._doc()
+        doc["settings"] = {"deleteOnComplete": True, "deleteAfterMinutes": 9}
+        snap = store.snapshot(doc, "default")
+        self.assertTrue(snap["settings"]["deleteOnComplete"])
+        self.assertEqual(snap["settings"]["deleteAfterMinutes"], 9)
+
+    def test_ui_has_settings_tab(self) -> None:
+        from pathlib import Path
+        js = (Path(__file__).resolve().parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        self.assertIn("Delete task on completion.", js)
+        self.assertIn("Delete all tasks on boot.", js)
+        self.assertIn("/settings", js)
+        self.assertIn("label: 'Settings'", js)
+        self.assertIn("colours", js)
+
+
 class TestDashboardAPI(_StoreCase):
+    def test_settings_routes(self) -> None:
+        from dashboard import plugin_api as api
+        api.set_facade(self.facade)
+        settings = asyncio.run(api.get_settings())
+        self.assertFalse(settings["deleteOnComplete"])
+        updated = asyncio.run(api.update_settings({
+            "settings": {"deleteOnComplete": True, "deleteAfterMinutes": 7,
+                         "colours": {"working": "#123456"}}
+        }))
+        self.assertTrue(updated["deleteOnComplete"])
+        self.assertEqual(updated["deleteAfterMinutes"], 7)
+        self.assertEqual(updated["colours"]["working"], "#123456")
+        self.assertEqual(updated["colours"]["done"], "#7cc68a")
+        reread = asyncio.run(api.get_settings())
+        self.assertTrue(reread["deleteOnComplete"])
     def test_routes(self) -> None:
         """FastAPI routes: snapshot, timeline, demo (plain-dict facade driver)."""
         from dashboard import plugin_api as api

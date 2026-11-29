@@ -50,10 +50,35 @@ def _save(doc: Dict[str, Any]) -> None:
     store.save_document(doc, _state())
 
 
+@router.get("/settings")
+async def get_settings() -> Dict[str, Any]:
+    """Read validated UI settings. All cleanup options default to OFF."""
+    return store.get_settings(_doc())
+
+
+@router.post("/settings")
+async def update_settings(request: Request) -> Dict[str, Any]:
+    """Persist UI settings. Accepts a Request (HTTP) or plain dict (tests)."""
+    if isinstance(request, Request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+    else:
+        body = request
+    raw = body.get("settings", body) if isinstance(body, dict) else {}
+    doc = _doc()
+    clean = store.update_settings(doc, raw)
+    _save(doc)
+    return clean
+
+
 @router.get("/snapshot")
 async def snapshot(session: str = "default", all: bool = False) -> Dict[str, Any]:
     """Compact snapshot for the dashboard. `all` = every session's bars (sidebar pane)."""
     doc = _doc()
+    if store.sweep_completed_tasks(doc):
+        _save(doc)
     return store.snapshot(doc, session, include_all=all)
 
 

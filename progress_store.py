@@ -15,6 +15,12 @@ from typing import Any, Callable, Dict, List, Optional, Union
 __all__ = [
     "PLUGIN_ID",
     "DEFAULTS",
+    "SETTINGS_DEFAULTS",
+    "normalize_settings",
+    "get_settings",
+    "update_settings",
+    "sweep_completed_tasks",
+    "clear_all_tasks",
     "bind",
     "configure",
     "get_document",
@@ -42,6 +48,28 @@ DEFAULTS = {
     "enabled_findings": ["found", "failed"],
     "enforce": True,
 }
+
+# Opt-in UI settings. Kept in the document (not config.yaml) so the pane can change them
+# without a gateway restart. Defaults preserve today's manual-only behaviour.
+SETTINGS_DEFAULTS = {
+    "deleteOnComplete": False,
+    "deleteAfterMinutes": 5,
+    "clearOnBoot": False,
+    "colours": {
+        "working": "#a99cf5",
+        "done": "#7cc68a",
+        "failed": "#ef6f5c",
+        "waiting": "#f0b34a",
+        "remainder": "#2a2a2f",
+        "surface": "#1e1e22",
+        "surface2": "#232328",
+        "stroke": "#2e2e34",
+        "ink": "#e6e6e9",
+    },
+}
+
+_SETTING_BOOLS = ("deleteOnComplete", "clearOnBoot")
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 _logger = logging.getLogger("progress-tracker.store")
 
@@ -143,6 +171,95 @@ def save_document(doc: Dict[str, Any], facade: Optional[Any] = None) -> None:
         target.set("progress", doc)
 
 
+def normalize_settings(raw: Any) -> Dict[str, Any]:
+    """Validate UI settings; unknown or bad values fall back to safe defaults."""
+    out = deepcopy(SETTINGS_DEFAULTS)
+    if not isinstance(raw, dict):
+        return out
+    for key in _SETTING_BOOLS:
+        value = raw.get(key, out[key])
+        if isinstance(value, bool):
+            out[key] = value
+        elif isinstance(value, str):
+            out[key] = value.strip().lower() in ("1", "true", "yes", "on")
+        elif isinstance(value, (int, float)):
+            out[key] = bool(value)
+    try:
+        out["deleteAfterMinutes"] = max(1, min(1440, int(raw.get("deleteAfterMinutes", out["deleteAfterMinutes"]))))
+    except (TypeError, ValueError):
+        pass
+    raw_colours = raw.get("colours")
+    if isinstance(raw_colours, dict):
+        for key, value in raw_colours.items():
+            if key in out["colours"] and isinstance(value, str) and _HEX_RE.fullmatch(value.strip()):
+                out["colours"][key] = value.strip().lower()
+    return out
+
+
+def get_settings(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Read validated settings from a document, tolerating older docs."""
+    return normalize_settings(doc.get("settings"))
+
+
+def update_settings(doc: Dict[str, Any], raw: Any) -> Dict[str, Any]:
+    """Persist validated settings into the document and return them."""
+    clean = normalize_settings(raw)
+    doc["settings"] = clean
+    return deepcopy(clean)
+
+
+def sweep_completed_tasks(doc: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
+    """Delete completed tasks older than the configured delay. Returns True if changed."""
+    settings = get_settings(doc)
+    if not settings["deleteOnComplete"]:
+        return False
+    now = now_ms if now_ms is not None else _now_ms()
+    cutoff = now - settings["deleteAfterMinutes"] * 60_000
+    changed = False
+    for track in doc.get("tracks", []):
+        removed = []
+        kept = []
+        for task in track.get("tasks", []):
+            closed = task.get("closedAt")
+            if (task.get("state") == "completed" and isinstance(closed, (int, float))
+                    and closed <= cutoff):
+                removed.append(task.get("id"))
+                changed = True
+            else:
+                kept.append(task)
+        if not removed:
+            continue
+        track["tasks"] = kept
+        for task in kept:
+            task["nextTaskIds"] = [tid for tid in task.get("nextTaskIds", []) if tid not in removed]
+        if track.get("activeTaskId") in removed:
+            promoted = next((t for t in kept if t.get("state") == "in_progress"), None)
+            if promoted is None:
+                promoted = next((t for t in kept if t.get("state") == "pending"), None)
+            track["activeTaskId"] = promoted["id"] if promoted else None
+        if not kept:
+            track["isDismissed"] = True
+            track["statusKey"] = "completed"
+            track["doneAt"] = track.get("doneAt") or now
+            track["activeTaskId"] = None
+    return changed
+
+
+def clear_all_tasks(doc: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
+    """Boot cleanup: empty every task list and hide the bars. Opt-in only."""
+    now = now_ms if now_ms is not None else _now_ms()
+    changed = False
+    for track in doc.get("tracks", []):
+        if track.get("tasks"):
+            changed = True
+        track["tasks"] = []
+        track["activeTaskId"] = None
+        track["isDismissed"] = True
+        track["statusKey"] = "completed"
+        track["doneAt"] = track.get("doneAt") or now
+    return changed
+
+
 def _empty_document() -> Dict[str, Any]:
     return {
         "tracks": [],
@@ -152,6 +269,7 @@ def _empty_document() -> Dict[str, Any]:
         "log": {"blocks": [], "findings": []},
         "turns": [],
         "sessions": {},
+        "settings": deepcopy(SETTINGS_DEFAULTS),
     }
 
 
@@ -1465,6 +1583,7 @@ def snapshot(doc: Dict[str, Any], session_id: str, include_all: bool = False) ->
                     s.pop(k, None)
     return {
         "tracks": tracks,
+        "settings": get_settings(doc),
         "open": doc.get("open"),
         "turn": doc.get("turn"),
         "session": {

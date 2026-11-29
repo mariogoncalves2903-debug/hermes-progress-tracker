@@ -46,10 +46,10 @@ const TL_MAIN_X = 7
 const TL_BRANCH_X = 21
 const TL_LINE = '#3b5e47'
 const TL_PENDING = '#5d5c68'
-const TL_ACTIVE = '#a99cf5'
-const TL_FAILED = '#ef6f5c'
-const TL_DONE = '#7cc68a'
-const TL_AGENT = '#a99cf5'
+let TL_ACTIVE = '#a99cf5'
+let TL_FAILED = '#ef6f5c'
+let TL_DONE = '#7cc68a'
+let TL_AGENT = '#a99cf5'
 const TL_LINE_LIGHT = '#8fbf9c'
 const TL_PENDING_LIGHT = '#a3a1ad'
 const TL_STAGGER = 0.07
@@ -62,11 +62,11 @@ const POLL_MS = 1000
 const BLINK_MS = 800
 
 // Dark-mode surface colours
-const DARK_SURFACE = '#1e1e22'
-const DARK_SURFACE_2 = '#232328'
-const DARK_STROKE = '#2e2e34'
-const DARK_INK = '#e6e6e9'
-const REMAINDER_COLOR = '#2a2a2f'
+let DARK_SURFACE = '#1e1e22'
+let DARK_SURFACE_2 = '#232328'
+let DARK_STROKE = '#2e2e34'
+let DARK_INK = '#e6e6e9'
+let REMAINDER_COLOR = '#2a2a2f'
 
 // State colours for task rows (kept from original for row glyphs)
 const STATE_COLOR = {
@@ -94,6 +94,71 @@ const BLOCK_COLORS = {
 const ATTEMPT_COLORS = {
   unfinished: { bg: '#dbeafe', fg: '#1e40af' },
   failure:    { bg: '#fee2e2', fg: '#991b1b' },
+}
+
+const DEFAULT_SETTINGS = {
+  deleteOnComplete: false,
+  deleteAfterMinutes: 5,
+  clearOnBoot: false,
+  colours: {
+    working: '#a99cf5', done: '#7cc68a', failed: '#ef6f5c', waiting: '#f0b34a',
+    remainder: '#2a2a2f', surface: '#1e1e22', surface2: '#232328', stroke: '#2e2e34', ink: '#e6e6e9',
+  },
+}
+
+const COLOUR_LABELS = {
+  working: 'Working', done: 'Done', failed: 'Failed', waiting: 'Waiting',
+  remainder: 'Remainder', surface: 'Surface', surface2: 'Surface 2', stroke: 'Stroke', ink: 'Text',
+}
+
+function isHex(value) {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+}
+
+function mixHex(a, b, ratio) {
+  if (!isHex(a) || !isHex(b)) return a
+  const parse = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
+  const [ar, ag, ab] = parse(a)
+  const [br, bg, bb] = parse(b)
+  const ch = (x, y) => Math.round(x + (y - x) * ratio).toString(16).padStart(2, '0')
+  return `#${ch(ar, br)}${ch(ag, bg)}${ch(ab, bb)}`
+}
+
+function inkFor(hex) {
+  if (!isHex(hex)) return '#1d1a2e'
+  const r = parseInt(hex.slice(1, 3), 16)
+  const g = parseInt(hex.slice(3, 5), 16)
+  const b = parseInt(hex.slice(5, 7), 16)
+  return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#1d1a2e' : '#ffffff'
+}
+
+function applySettings(settings) {
+  const colours = { ...DEFAULT_SETTINGS.colours, ...(settings?.colours || {}) }
+  const clean = {}
+  for (const [key, value] of Object.entries(colours)) {
+    clean[key] = isHex(value) ? value.toLowerCase() : DEFAULT_SETTINGS.colours[key]
+  }
+  for (const status of ['working', 'done', 'failed', 'waiting']) {
+    const base = clean[status]
+    PALETTE[status] = { dot: mixHex(base, '#ffffff', 0.22), tick: mixHex(base, '#ffffff', 0.5), pill: base, ink: inkFor(base) }
+    const pillLight = mixHex(base, '#000000', 0.15)
+    PALETTE_LIGHT[status] = { dot: mixHex(base, '#000000', 0.16), tick: mixHex(base, '#000000', 0.34), pill: pillLight, ink: inkFor(pillLight) }
+  }
+  STATE_COLOR.working = clean.working
+  STATE_COLOR.done = clean.done
+  STATE_COLOR.failed = clean.failed
+  STATE_COLOR.waiting = clean.waiting
+  TL_ACTIVE = clean.working
+  TL_AGENT = clean.working
+  TL_DONE = clean.done
+  TL_FAILED = clean.failed
+  REMAINDER_COLOR = clean.remainder
+  DARK_SURFACE = clean.surface
+  DARK_SURFACE_2 = clean.surface2
+  DARK_STROKE = clean.stroke
+  DARK_INK = clean.ink
+  FINDING_COLORS.found.dot = clean.done
+  FINDING_COLORS.failed.dot = clean.failed
 }
 
 // ─── Helpers ───
@@ -166,6 +231,10 @@ function ProgressPane({ ctx }) {
   const [blinkTick, setBlinkTick] = useState(0)
   const [hiddenIds, setHiddenIds] = useState([])
   const [hiddenTaskKeys, setHiddenTaskKeys] = useState([])
+  const [settingsDraft, setSettingsDraft] = useState(null)
+  const [settingsDirty, setSettingsDirty] = useState(false)
+  const settingsDirtyRef = useRef(false)
+  const [settingsStatus, setSettingsStatus] = useState('')
   const [titleText, setSessionTitle] = useState('')
   const [sessionTitles, setSessionTitles] = useState({})
   const genRef = useRef(0)
@@ -183,6 +252,8 @@ function ProgressPane({ ctx }) {
           { timeoutMs: 5000 }
         )
         if (alive && currentGen === genRef.current) {
+          // Don't stomp live colour edits while the Settings tab is dirty.
+          if (!settingsDirtyRef.current) applySettings(res?.settings)
           setSnapshot(res)
           setError('')
         }
@@ -198,6 +269,11 @@ function ProgressPane({ ctx }) {
     const id = setInterval(fetchSnapshot, POLL_MS)
     return () => { alive = false; clearInterval(id) }
   }, [ctx, session])
+
+  // Keep settings draft in sync with persisted settings until the user edits it.
+  useEffect(() => {
+    if (snapshot?.settings && !settingsDirty) setSettingsDraft(snapshot.settings)
+  }, [snapshot?.settings, settingsDirty])
 
   // Blink timer for active tasks
   useEffect(() => {
@@ -244,6 +320,24 @@ function ProgressPane({ ctx }) {
         setHiddenTaskKeys(keys => keys.filter(x => x !== key))
       }
     },
+  })
+
+  const settingsMut = useMutation({
+    mutationFn: (settings) =>
+      ctx.rest('/settings', {
+        method: 'POST',
+        body: { settings },
+        timeoutMs: 5000,
+      }),
+    onSuccess: (data) => {
+      setSettingsDraft(data)
+      settingsDirtyRef.current = false
+      setSettingsDirty(false)
+      setSettingsStatus('Saved')
+      applySettings(data)
+      refreshRef.current?.()
+    },
+    onError: () => setSettingsStatus('Save failed'),
   })
 
   if (!session) {
@@ -330,6 +424,12 @@ function ProgressPane({ ctx }) {
         count: String(totalLogEntries),
         selected: tab === 'log',
         onClick: () => setTab('log')
+      }),
+      jsx(TabChip, {
+        label: 'Settings',
+        count: '',
+        selected: tab === 'settings',
+        onClick: () => setTab('settings')
       })
     ]
   })
@@ -345,6 +445,27 @@ function ProgressPane({ ctx }) {
         handleOp,
         log,
         sessionTitles
+      })
+    : tab === 'settings'
+    ? jsx(SettingsTab, {
+        settings: settingsDraft || snapshot.settings || DEFAULT_SETTINGS,
+        onChange: (next) => {
+          setSettingsDraft(next)
+          settingsDirtyRef.current = true
+          setSettingsDirty(true)
+          setSettingsStatus('Unsaved')
+          applySettings(next)
+        },
+        onSave: () => settingsMut.mutate(settingsDraft || snapshot.settings || DEFAULT_SETTINGS),
+        onReset: () => {
+          const defaults = JSON.parse(JSON.stringify(DEFAULT_SETTINGS))
+          setSettingsDraft(defaults)
+          settingsDirtyRef.current = true
+          setSettingsDirty(true)
+          setSettingsStatus('Unsaved')
+          applySettings(defaults)
+        },
+        status: settingsStatus,
       })
     : jsx(LogTab, {
         log,
@@ -543,6 +664,106 @@ function TabChip({ label, count, selected, onClick }) {
       cursor: 'pointer',
     },
     children: `${label}  ${count}`
+  })
+}
+
+// ─── Settings Tab ───
+
+function ToggleRow({ label, checked, onChange }) {
+  return jsx('label', {
+    style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' },
+    children: [
+      jsx('input', { type: 'checkbox', checked: !!checked, onChange: e => onChange(e.target.checked) }),
+      label,
+    ],
+  })
+}
+
+function SettingsTab({ settings, onChange, onSave, onReset, status }) {
+  const update = (key, value) => onChange({ ...settings, [key]: value })
+  const updateColour = (key, value) => update('colours', { ...settings.colours, [key]: value })
+
+  return jsxs('div', {
+    style: { display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12, paddingBottom: 16 },
+    children: [
+      jsx('div', {
+        style: { fontWeight: 600, fontSize: 13, color: 'var(--ui-text-primary)' },
+        children: 'Cleanup'
+      }),
+      jsx(ToggleRow, {
+        label: 'Delete task on completion.',
+        checked: settings.deleteOnComplete,
+        onChange: v => update('deleteOnComplete', v),
+      }),
+      jsxs('label', {
+        style: { display: 'flex', alignItems: 'center', gap: 8 },
+        children: [
+          'Delete after (minutes):',
+          jsx('input', {
+            type: 'number',
+            min: 1,
+            max: 1440,
+            value: settings.deleteAfterMinutes,
+            onChange: e => update('deleteAfterMinutes', Number(e.target.value) || 1),
+            style: { width: 72, background: DARK_SURFACE_2, color: DARK_INK, border: `1px solid ${DARK_STROKE}`, borderRadius: 4, padding: '2px 6px' },
+          }),
+        ],
+      }),
+      jsx(ToggleRow, {
+        label: 'Delete all tasks on boot.',
+        checked: settings.clearOnBoot,
+        onChange: v => update('clearOnBoot', v),
+      }),
+      jsx('div', {
+        style: { fontSize: 11, color: 'var(--ui-text-tertiary)' },
+        children: 'Cleanup runs every poll and only removes completed tasks older than the delay. Boot clear runs when the gateway reloads.',
+      }),
+
+      jsx('div', {
+        style: { fontWeight: 600, fontSize: 13, color: 'var(--ui-text-primary)', marginTop: 4 },
+        children: 'Colours'
+      }),
+      jsx('div', {
+        style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 },
+        children: Object.entries(COLOUR_LABELS).map(([key, label]) =>
+          jsxs('label', {
+            style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 },
+            children: [
+              label,
+              jsx('input', {
+                type: 'color',
+                value: settings.colours[key] || DEFAULT_SETTINGS.colours[key],
+                onChange: e => updateColour(key, e.target.value),
+                style: { width: '100%', height: 28, border: `1px solid ${DARK_STROKE}`, borderRadius: 4, background: 'transparent', padding: 0 },
+              }),
+              jsx('span', {
+                style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--ui-text-tertiary)' },
+                children: settings.colours[key] || DEFAULT_SETTINGS.colours[key],
+              }),
+            ],
+          })
+        ),
+      }),
+
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', gap: 8 },
+        children: [
+          jsx('button', {
+            type: 'button',
+            onClick: onSave,
+            style: { padding: '5px 12px', borderRadius: 6, border: 'none', background: PALETTE.working.pill, color: PALETTE.working.ink, fontWeight: 600, cursor: 'pointer' },
+            children: 'Save settings',
+          }),
+          jsx('button', {
+            type: 'button',
+            onClick: onReset,
+            style: { padding: '5px 12px', borderRadius: 6, border: `1px solid ${DARK_STROKE}`, background: 'transparent', color: 'var(--ui-text-secondary)', cursor: 'pointer' },
+            children: 'Reset',
+          }),
+          jsx('span', { style: { fontSize: 11, color: 'var(--ui-text-tertiary)' }, children: status }),
+        ],
+      }),
+    ],
   })
 }
 

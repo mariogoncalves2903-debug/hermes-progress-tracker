@@ -537,6 +537,14 @@ def register(ctx) -> None:
         state = _MemoryState()
     store.bind(state)
 
+    # Boot cleanup is opt-in. Clear once per plugin boot, before the pane polls.
+    try:
+        boot_doc = store.get_document()
+        if store.get_settings(boot_doc).get("clearOnBoot") and store.clear_all_tasks(boot_doc):
+            store.save_document(boot_doc)
+    except Exception as exc:
+        _log.warning("progress-tracker: boot cleanup skipped: %s", exc)
+
     # Tool
     ctx.register_tool(
         name=TOOL_NAME,

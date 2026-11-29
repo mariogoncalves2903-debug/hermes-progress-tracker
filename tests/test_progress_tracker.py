@@ -195,6 +195,15 @@ class TestProgressTracker(_StoreCase):
             'progress_tracker: no task named "nope"; tasks are "A", "B".',
         )
 
+    def test_active_op_requires_name(self) -> None:
+        """Empty active name must tell the caller to pass a label or use next."""
+        self._track("T", ["A", "B"])
+        res, _ = store.apply_op(self._doc(), "active", {})
+        err = json.loads(res)["error"]
+        self.assertIn("op 'active' needs 'active'", err)
+        self.assertIn("use op 'next' to advance", err)
+        self.assertIn('"A"', err)
+
     def test_unknown_op_lists_valid_ops(self) -> None:
         """An invalid op names the valid set, so the model can self-correct."""
         self._track("T", ["A"])

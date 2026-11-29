@@ -93,7 +93,7 @@ The agent drives the bar through `progress_tracker`:
 | `tasks` | `tasks` | Replace the task list. |
 | `add` | `tasks` | Append steps found during the work. |
 | `next` | - | Finish the current task and start the next one. |
-| `active` | `task` | Make the named step active; part of the name is enough. |
+| `active` | `task` | Make the named step active; part of the name is enough. Name required; use `next` to advance. |
 | `skip` | `task` | Close the current task as not needed. |
 | `failed` | `reason` | Mark the active step failed with this reason. |
 | `fixed` | - | Clear the failure state. |

@@ -35,7 +35,7 @@ TOOL_SCHEMA = {
             "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
             "description": "Plan steps for a new bar (op=tasks) or create payload [{op:'create', title, tasks}] (op=title). Use goal-level steps from the user's request, never tool names."
         },
-        "active": {"type": "string", "description": "Task name to activate (op=active)"},
+        "active": {"type": "string", "description": "Required task name for op=active; use op=next to advance without a name"},
         "task": {"type": "string", "description": "Alias for active (desktop op=active arg shape)"},
         "add": {"type": "array", "items": {"type": "string"}, "description": "Subjects to append (op=add)"},
         "reason": {"type": "string", "description": "Failure reason (op=failed)"},

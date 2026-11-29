@@ -795,7 +795,12 @@ def apply_op(doc: Dict[str, Any], op: str, args: Dict[str, Any],
         return json.dumps({"result": result_line(track)}), {"track": _track_snapshot(track)}
 
     if op == "active":
-        needle = (a.get("active") or "").strip()
+        def _name(value: Any) -> str:
+            return value.strip() if isinstance(value, str) else ""
+        needle = _name(a.get("active")) or _name(a.get("task"))
+        if not needle:
+            names = [f'"{t["label"]}"' for t in tasks]
+            return json.dumps({"error": f"progress_tracker: op 'active' needs 'active' (task name); use op 'next' to advance; tasks are {', '.join(names)}."}), {}
         idx = find_task_index(track, needle)
         if idx < 0:
             names = [f'"{t["label"]}"' for t in tasks]
